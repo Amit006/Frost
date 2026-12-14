@@ -19,6 +19,7 @@ from faster_whisper import WhisperModel
 from typing import Callable, Optional
 
 from core.logging_setup import get_logger
+from ui.overlay_state import set_state
 
 logger = get_logger(__name__)
 
@@ -32,6 +33,14 @@ _ENERGY_THRESHOLD = 0.005
 _MODEL_SIZE       = "small"
 _CONVO_TIMEOUT    = 30
 _WHISPER_PROMPT   = "Frost. Hey Frost. Hi Frost. Frost, can you help me?"
+
+# Confidence gate: rejects low-confidence transcriptions (e.g. TV/video audio
+# bleeding into the mic) so they can't falsely trigger a wake word or be
+# treated as a command during conversation mode. Calibrated against real
+# Whisper output: ambient noise/silence measured avg_logprob -0.69 to -0.84
+# and no_speech_prob 0.76-0.83, vs. real speech at -0.17 and 0.002.
+_MIN_LOGPROB         = -0.7
+_MAX_NO_SPEECH_PROB  = 0.6
 
 _model: Optional[WhisperModel] = None
 
@@ -129,6 +138,7 @@ class VoiceListener:
 
     def _enter_conversation(self):
         self._convo_until = time.time() + _CONVO_TIMEOUT
+        set_state("listening")
         logger.info("Conversation mode — listening for %ds without wake word", _CONVO_TIMEOUT)
 
     def _start_recording_thread(self):
@@ -155,7 +165,13 @@ class VoiceListener:
         t.start()
         logger.info("Recording thread started (continuous)")
 
-    def _transcribe_chunk(self, audio_float: np.ndarray, beam: int = 1) -> str:
+    def _transcribe_chunk(self, audio_float: np.ndarray, beam: int = 1):
+        """Returns (text, avg_logprob, no_speech_prob).
+
+        Both confidence figures take the worst segment in the chunk, not an
+        average — a single bad (ambient/TV) segment must not be diluted by a
+        good one riding alongside it in the same 3-second window.
+        """
         model = _get_model()
         segments, _ = model.transcribe(
             audio_float,
@@ -164,7 +180,13 @@ class VoiceListener:
             initial_prompt=_WHISPER_PROMPT,
             condition_on_previous_text=False,
         )
-        return " ".join(s.text for s in segments).strip()
+        segments = list(segments)
+        text = " ".join(s.text for s in segments).strip()
+        if not segments:
+            return text, -999.0, 1.0
+        avg_logprob = min(s.avg_logprob for s in segments)
+        no_speech_prob = max(s.no_speech_prob for s in segments)
+        return text, avg_logprob, no_speech_prob
 
     def _handle_command(self, text: str):
         if not text:
@@ -183,19 +205,29 @@ class VoiceListener:
             try:
                 audio_float, rms = self._audio_queue.get(timeout=1)
             except queue.Empty:
+                if not self._in_conversation:
+                    set_state("idle")
                 continue
 
             try:
-                heard = self._transcribe_chunk(audio_float)
+                heard, avg_logprob, no_speech_prob = self._transcribe_chunk(audio_float)
 
                 if not heard:
                     continue
 
-                logger.info("Heard: '%s' (rms=%.4f)", heard, rms)
+                is_confident = avg_logprob >= _MIN_LOGPROB and no_speech_prob <= _MAX_NO_SPEECH_PROB
+                logger.info("Heard: '%s' (rms=%.4f, logprob=%.2f, no_speech=%.2f, confident=%s)",
+                            heard, rms, avg_logprob, no_speech_prob, is_confident)
 
                 if self._in_conversation:
-                    self._handle_command(_clean_wake_words(heard))
+                    if is_confident:
+                        self._handle_command(_clean_wake_words(heard))
+                    else:
+                        logger.info("Low-confidence utterance ignored during conversation mode: '%s'", heard)
                 elif _contains_wake_word(heard):
+                    if not is_confident:
+                        logger.info("Low-confidence wake-word match ignored: '%s'", heard)
+                        continue
                     logger.info("Wake word detected!")
                     cmd = _extract_command_after_wake(heard)
                     if cmd:

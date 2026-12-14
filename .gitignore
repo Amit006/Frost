@@ -24,6 +24,9 @@ venv/
 db/local.db
 db/faiss_index/
 
+# Auto-downloaded model weights
+*.pt
+
 # Logs
 logs/
 *.log

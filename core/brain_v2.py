@@ -18,6 +18,10 @@ from tools.content_tool import ContentTool
 from tools.video_tracker import VideoTracker
 from tools.email_tool import EmailTool
 from tools.power_tool import PowerTool
+from tools.time_tool import TimeTool
+from tools.weather_tool import WeatherTool
+from tools.news_tool import NewsTool
+from tools.presence_tool import PresenceTool
 
 logger = get_logger(__name__)
 
@@ -37,6 +41,10 @@ class BrainV2:
         self._video_tracker = VideoTracker()
         self._email_tool = EmailTool()
         self._power_tool = PowerTool()
+        self._time_tool = TimeTool()
+        self._weather_tool = WeatherTool()
+        self._news_tool = NewsTool()
+        self._presence_tool = PresenceTool()
         self._history: list = []
         self._tools = self._build_tools()
         self._tool_map = {t.name: t for t in self._tools}
@@ -50,6 +58,10 @@ class BrainV2:
         video_tracker = self._video_tracker
         email_tool = self._email_tool
         power_tool = self._power_tool
+        time_tool = self._time_tool
+        weather_tool = self._weather_tool
+        news_tool = self._news_tool
+        presence_tool = self._presence_tool
 
         @tool
         def add_task(title: str) -> str:
@@ -153,6 +165,26 @@ class BrainV2:
             """Control system power: shutdown, restart, sleep, lock, or cancel (cancels pending shutdown/restart)."""
             return power_tool.execute(action)
 
+        @tool
+        def get_time() -> str:
+            """Get the current local date and time."""
+            return time_tool.now()
+
+        @tool
+        def get_weather(location: str = "") -> str:
+            """Get current weather. Pass a city name, or leave empty to use Amit's current location."""
+            return weather_tool.get_weather(location)
+
+        @tool
+        def get_news(topic: str = "") -> str:
+            """Get recent news headlines. Pass a topic, or leave empty for today's top headlines."""
+            return news_tool.get_news(topic)
+
+        @tool
+        def check_presence() -> str:
+            """Check the webcam to see whether Amit is alone or with someone, instead of asking him."""
+            return presence_tool.check_presence()
+
         return [
             add_task, list_tasks, complete_task,
             search_memory, recall_person,
@@ -161,6 +193,7 @@ class BrainV2:
             add_video, list_videos,
             read_emails, send_email,
             system_power,
+            get_time, get_weather, get_news, check_presence,
         ]
 
     def _extract_text(self, response) -> str:

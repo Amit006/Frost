@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     porcupine_access_key: str = ""
     porcupine_keyword_path: str = ""
 
-    tts_voice: str = "en-US-GuyNeural"
+    tts_voice: str = "en-GB-RyanNeural"
     whisper_model: str = "base"
 
     base_dir: Path = Path(__file__).resolve().parent.parent

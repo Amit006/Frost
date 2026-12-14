@@ -2,6 +2,7 @@
 import os
 import signal
 import sys
+import threading
 
 from config.settings import settings
 from core.brain_v2 import BrainV2 as Brain
@@ -10,6 +11,7 @@ from voice.listener import VoiceListener
 from voice.speaker import speak
 from vision.mood_detector import MoodDetector
 from vision.camera_monitor import CameraMonitor
+from ui.overlay_state import set_state
 
 _GREETING = "Good morning, Amit. Frost is online and watching over everything."
 
@@ -57,16 +59,21 @@ class Frost:
         if text == "__empty__":
             return
         self._logger.info("User said: %s", text)
+        set_state("thinking")
         # Refresh mood before each reply
         self._mood = self._mood_detector.get_current_mood()
         reply = self._brain.chat(text, mood=self._mood)
         self._logger.info("Frost replied [mood=%s]: %s", self._mood, reply)
         self._listener.mute(len(reply.split()) * 0.4 + 4)  # ~150wpm + TTS overhead
+        set_state("speaking")
         speak(reply)
+        set_state("listening")
 
     def run(self) -> None:
         self._listener.mute(len(_GREETING.split()) * 0.4 + 4)
+        set_state("speaking")
         speak(_GREETING)
+        set_state("idle")
         self._logger.info("Frost started")
         self._mood_detector.start_background()
         if self._camera_monitor._feeds:
@@ -88,4 +95,11 @@ def _handle_signal(sig, frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
-    Frost().run()
+
+    # Voice pipeline runs in the background; the main thread is reserved for
+    # the Qt overlay's event loop (Qt requires it on most platforms).
+    frost = Frost()
+    threading.Thread(target=frost.run, daemon=True).start()
+
+    from ui.overlay import run_overlay
+    run_overlay()

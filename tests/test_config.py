@@ -12,7 +12,7 @@ def test_settings_loads_anthropic():
 
 def test_settings_tts_voice_default():
     from config.settings import settings
-    assert settings.tts_voice == "en-US-GuyNeural"
+    assert settings.tts_voice == "en-GB-RyanNeural"
 
 
 def test_settings_paths(tmp_path):
