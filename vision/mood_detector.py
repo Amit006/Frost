@@ -18,6 +18,7 @@ import numpy as np
 from deepface import DeepFace
 
 from core.logging_setup import get_logger
+from core.mood_fusion import MoodSignal
 
 logger = get_logger(__name__)
 
@@ -43,6 +44,8 @@ class MoodDetector:
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._cam_failures = 0
+        self._last_score: float = 0.0
+        self._last_read_at: float = 0.0
 
     # ------------------------------------------------------------------
     # Public API
@@ -57,7 +60,16 @@ class MoodDetector:
         if frame is not None:
             emotion = self.analyze_frame(frame)
             self._current_mood = self.map_emotion(emotion)
+            self._last_read_at = time.time()
         return self._current_mood
+
+    def face_signal(self, max_age: float = 60.0) -> Optional[MoodSignal]:
+        """The latest face read as a MoodSignal, or None if it's old or no face was seen."""
+        if self._camera_index < 0 or time.time() - self._last_read_at > max_age:
+            return None
+        if self._last_score <= 0:
+            return None
+        return MoodSignal("face", self._current_mood, self._last_score)
 
     def start_background(self) -> None:
         if self._running:
@@ -78,10 +90,17 @@ class MoodDetector:
     def analyze_frame(self, frame: np.ndarray) -> str:
         try:
             result = DeepFace.analyze(frame, actions=["emotion"], enforce_detection=False)
-            dominant = result[0].get("dominant_emotion", "neutral") if result else "neutral"
+            first = result[0] if result else {}
+            dominant = first.get("dominant_emotion", "neutral")
+            score = float(first.get("emotion", {}).get(dominant, 0.0))
+            score = score / 100.0 if score > 1 else score  # DeepFace gives percentages
+            if first.get("face_confidence", 1.0) < 0.5:
+                score = 0.0  # no clear face in the frame
+            self._last_score = score
             return dominant
         except Exception as exc:
             logger.debug("DeepFace analyze error: %s", exc)
+            self._last_score = 0.0
             return "neutral"
 
     def map_emotion(self, deepface_emotion: str) -> str:

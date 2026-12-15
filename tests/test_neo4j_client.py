@@ -68,6 +68,24 @@ def test_save_conversation_keeps_caller_tags_first(mock_neo4j):
     assert session.run.call_args.kwargs["tags"] == ["decision", "dsa"]
 
 
+def test_save_conversation_stores_mood_detail_properties(mock_neo4j):
+    driver, session = mock_neo4j
+    _client(driver).save_conversation(
+        "hi", "hello", "stressed",
+        mood_detail={"mood_face": "neutral", "mood_voice": "stressed", "mood_confidence": 0.8,
+                     "not_a_mood_field": "dropped"},
+    )
+    kwargs = session.run.call_args.kwargs
+    assert kwargs["extra"] == {"mood_face": "neutral", "mood_voice": "stressed", "mood_confidence": 0.8}
+    assert "SET c += $extra" in session.run.call_args[0][0]
+
+
+def test_save_conversation_without_mood_detail_defaults_empty_extra(mock_neo4j):
+    driver, session = mock_neo4j
+    _client(driver).save_conversation("hi", "hello")
+    assert session.run.call_args.kwargs["extra"] == {}
+
+
 def test_save_fact_uses_whitelisted_label_and_params(mock_neo4j):
     driver, session = mock_neo4j
     _client(driver).save_fact("Decided to go with LangGraph", label="Decision")

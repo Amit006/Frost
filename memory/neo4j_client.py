@@ -98,16 +98,19 @@ class Neo4jClient:
         frost_reply: str,
         mood: str = "neutral",
         tags: Optional[Iterable[str]] = None,
+        mood_detail: Optional[Mapping[str, Any]] = None,
     ) -> None:
         props = {"user_message": user_msg, "frost_reply": frost_reply}
         tag_list = merge_tags(tags, node_text(props))
+        # mood_face / mood_voice / mood_text / mood_source / mood_confidence
+        extra = {k: v for k, v in _clean_props(mood_detail).items() if k.startswith("mood_")}
         try:
             with self._driver.session() as s:
                 s.run(
                     "CREATE (c:FrostConversation {user_message:$u, frost_reply:$r, mood:$m, "
-                    "tags:$tags, search_text:$st, timestamp:datetime()})",
+                    "tags:$tags, search_text:$st, timestamp:datetime()}) SET c += $extra",
                     u=user_msg, r=frost_reply, m=mood,
-                    tags=tag_list, st=build_search_text(props, tag_list),
+                    tags=tag_list, st=build_search_text(props, tag_list), extra=extra,
                 )
         except Exception as e:
             logger.error({"event": "neo4j_write_failed", "op": "save_conversation", "error": str(e)})

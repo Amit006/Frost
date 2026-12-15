@@ -21,11 +21,15 @@ sounddevice>=0.4.7
 neo4j>=5.0.0
 faiss-cpu>=1.8.0
 rank-bm25>=0.2.2
+sentence-transformers>=3.0.0
+pypdf>=4.0.0
 
 # Vision (Phase 3)
 opencv-python>=4.8.0
 deepface>=0.0.93
 ultralytics>=8.0.0
+torch>=2.6.0
+transformers>=4.46.0
 
 # Integrations (Phase 2)
 google-api-python-client>=2.100.0
@@ -41,6 +45,8 @@ pillow>=10.0.0
 PySide6>=6.7.0
 
 # Utilities
+pywin32>=306; sys_platform == "win32"
+psutil>=5.9.0
 requests>=2.31.0
 numpy>=1.24.0
 aiofiles>=23.0.0

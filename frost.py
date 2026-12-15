@@ -7,10 +7,14 @@ import threading
 from typing import Optional
 
 from config.settings import settings
-from core.brain_v2 import BrainV2 as Brain
+from core.brain_v2 import BrainV2 as Brain, _FALLBACK as BRAIN_FALLBACK
 from core.logging_setup import setup_logging, get_logger
+from core.mood_fusion import MoodOverride, MoodReading, fuse
+from core.text_emotion import TextEmotion
+from memory.neo4j_client import Neo4jClient
 from voice.listener import VoiceListener
 from voice.speaker import speak, stop_speaking
+from voice.voice_emotion import VoiceEmotion
 from vision.mood_detector import MoodDetector
 from vision.camera_monitor import CameraMonitor
 from ui.overlay_state import set_state
@@ -41,6 +45,10 @@ class Frost:
         # Mood detector (webcam 0 by default; -1 to disable)
         cam_index = int(os.environ.get("MOOD_CAMERA", "0"))
         self._mood_detector = MoodDetector(camera_index=cam_index)
+        self._voice_emotion = VoiceEmotion()   # MOOD_VOICE=0 turns it off
+        self._text_emotion = TextEmotion()     # MOOD_TEXT=0 turns it off
+        self._mood_override = MoodOverride(minutes=30)
+        self._memory = Neo4jClient()
 
         # Multi-camera monitor (kitchen, outside, bedroom, etc.)
         feeds = _parse_camera_feeds()
@@ -126,14 +134,16 @@ class Frost:
         self._logger.info("User said: %s", text)
         set_state("thinking")
         # Refresh mood before each reply
-        self._mood = self._mood_detector.get_current_mood()
+        reading = self._read_mood(text)
+        self._mood = reading.mood
         if cancel_event and cancel_event.is_set():
             return
         if cancel_event is None:
             reply = self._brain.chat(text, mood=self._mood)
         else:
             reply = self._brain.chat(text, mood=self._mood, cancel_event=cancel_event)
-        self._logger.info("Frost replied [mood=%s]: %s", self._mood, reply)
+        self._logger.info("Frost replied [mood=%s via %s]: %s", self._mood, reading.summary(), reply)
+        self._save_turn(text, reply, reading)
         if cancel_event and cancel_event.is_set():
             self._logger.info("Discarding reply after interruption")
             return
@@ -144,6 +154,29 @@ class Frost:
         else:
             speak(reply, cancel_event=cancel_event)
         set_state("listening")
+
+    def _read_mood(self, text: str) -> MoodReading:
+        self._mood_override.update(text)
+        stated = self._mood_override.current()
+        if stated:
+            return MoodReading(stated, 1.0, "override", {})
+        self._mood_detector.get_current_mood()  # fresh webcam read
+        return fuse([
+            self._mood_detector.face_signal(),
+            self._voice_emotion.analyze(getattr(self._listener, "last_audio", None)),
+            self._text_emotion.analyze(text),
+        ])
+
+    def _save_turn(self, text: str, reply: str, reading: MoodReading) -> None:
+        """Save the exchange to Neo4j in the background so speech isn't delayed."""
+        if not reply or reply == BRAIN_FALLBACK:
+            return
+        threading.Thread(
+            target=self._memory.save_conversation,
+            kwargs={"user_msg": text, "frost_reply": reply, "mood": reading.mood,
+                    "mood_detail": reading.as_properties()},
+            daemon=True,
+        ).start()
 
     def run(self) -> None:
         set_state("speaking")
@@ -167,6 +200,7 @@ class Frost:
         self._listener.stop()
         self._mood_detector.stop()
         self._camera_monitor.stop()
+        self._memory.close()
         self._logger.info("Frost stopped")
 
 

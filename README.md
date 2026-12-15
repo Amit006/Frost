@@ -79,6 +79,24 @@ python scripts/backtag_memory.py --create-index  # only create the index
 
 Re-run `--apply` now and then so new memories saved by Claude get tags too. It skips nodes that haven't changed.
 
+## Local file search
+
+Frost can search your own files and read the one you have open. Everything is indexed on your machine; only the passages Frost picks for an answer are sent to Claude.
+
+- **search_my_files**: hybrid retrieval. Files are chunked (code-aware for source files) and stored twice: as local embeddings in FAISS (`all-MiniLM-L6-v2` by default) and as BM25 keywords. The two rankings are merged with reciprocal rank fusion, so exact names and loose paraphrases both match. Results include the file path and line numbers.
+- **reindex_my_files**: incremental. A SQLite manifest in `db/faiss_index/` tracks size, modified time and a hash for each file, so only new or changed files are embedded again. Deleted files are dropped.
+- **read_current_file**: reads the file in the foreground window. It works for VS Code and Cursor (title resolved through the editor's workspace list), editors that show the full path in the title (Notepad++), the selected item in File Explorer, and PDF viewers when the file is already in the index.
+
+Only folders listed in `FILE_SEARCH_ROOTS` are indexed. `.env` files, keys and certificates, credential and token JSON files, password manager exports, `node_modules`, virtual environments, `.git` and other hidden folders are always skipped, and so is anything over `FILE_SEARCH_MAX_MB`.
+
+```
+FILE_SEARCH_ROOTS=C:\Users\you\Documents;C:\Users\you\Notes
+python scripts/index_files.py                      # build or refresh the index
+python scripts/index_files.py --search "retry policy"
+```
+
+Or just say "Frost, reindex my files", then "Frost, which of my notes mention LangGraph checkpoints?" or "Frost, what does this file say about retries?"
+
 ## Running
 
 ```

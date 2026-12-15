@@ -180,6 +180,34 @@ def test_process_loop_accepts_high_confidence_wake_word():
     assert received == ["open chrome"]
 
 
+def test_process_loop_wake_word_keeps_last_audio():
+    received = []
+    with patch("voice.listener._get_model"):
+        from voice.listener import VoiceListener
+        vl = VoiceListener(on_utterance=received.append)
+        audio = np.ones(100, dtype=np.float32) * 0.5
+        with patch.object(vl, "_transcribe_chunk", return_value=("hey frost open chrome", -0.2, 0.05)):
+            vl._audio_queue.put((audio, 0.01))
+            _drain_loop(vl)
+    assert received == ["open chrome"]
+    assert vl.last_audio is not None
+    assert np.array_equal(vl.last_audio, audio)
+
+
+def test_process_loop_conversation_mode_keeps_last_audio():
+    received = []
+    with patch("voice.listener._get_model"):
+        from voice.listener import VoiceListener
+        vl = VoiceListener(on_utterance=received.append)
+        vl._convo_until = time.time() + 30
+        audio = np.ones(100, dtype=np.float32) * 0.3
+        with patch.object(vl, "_transcribe_chunk", return_value=("what time is it", -0.1, 0.02)):
+            vl._audio_queue.put((audio, 0.01))
+            _drain_loop(vl)
+    assert received == ["what time is it"]
+    assert np.array_equal(vl.last_audio, audio)
+
+
 def test_process_loop_rejects_fuzzy_word_without_wake_phrase():
     received = []
     with patch("voice.listener._get_model"):

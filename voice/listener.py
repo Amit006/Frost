@@ -184,6 +184,7 @@ class VoiceListener:
         self._capture_epoch = 0
         self._last_command = ""
         self._last_command_at = 0.0
+        self.last_audio: Optional[np.ndarray] = None  # audio of the latest command, for voice emotion
         self._audio_queue: queue.Queue = queue.Queue(maxsize=5)
         self._recording_thread: Optional[threading.Thread] = None
         logger.info("VoiceListener ready | wake: %s", _WAKE_WORDS)
@@ -359,6 +360,7 @@ class VoiceListener:
 
                 if self._in_conversation:
                     if is_confident:
+                        self.last_audio = audio_float
                         self._handle_command(_clean_wake_words(heard))
                     else:
                         logger.info("Low-confidence utterance ignored during conversation mode: '%s'", heard)
@@ -369,6 +371,7 @@ class VoiceListener:
                     logger.info("Wake word detected!")
                     cmd = _extract_command_after_wake(heard)
                     if cmd:
+                        self.last_audio = audio_float
                         self._handle_command(cmd)
                     else:
                         _beep()

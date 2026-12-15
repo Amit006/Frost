@@ -24,6 +24,7 @@ from tools.news_tool import NewsTool
 from tools.presence_tool import PresenceTool
 from tools.web_search_tool import WebSearchTool
 from tools.huggingface_tool import HuggingFaceTool
+from tools.file_search_tool import FileSearchTool
 
 logger = get_logger(__name__)
 
@@ -49,6 +50,7 @@ class BrainV2:
         self._presence_tool = PresenceTool()
         self._web_search_tool = WebSearchTool()
         self._huggingface_tool = HuggingFaceTool()
+        self._file_search_tool = FileSearchTool()
         self._history: list = []
         self._tools = self._build_tools()
         self._tool_map = {t.name: t for t in self._tools}
@@ -68,6 +70,7 @@ class BrainV2:
         presence_tool = self._presence_tool
         web_search_tool = self._web_search_tool
         huggingface_tool = self._huggingface_tool
+        file_search_tool = self._file_search_tool
 
         @tool
         def add_task(title: str) -> str:
@@ -106,6 +109,13 @@ class BrainV2:
             if not results:
                 return f"No memories tagged '{tag}'."
             return str(results[:10])
+
+        @tool
+        def remember(fact: str, kind: str = "Memory") -> str:
+            """Save something Amit asks you to remember. kind is one of:
+            Memory, Person, Event, Preference, Decision, Concept."""
+            memory_tool.remember(kind, {"content": fact})
+            return "Saved to memory."
 
         @tool
         def recall_person(name: str) -> str:
@@ -221,9 +231,24 @@ class BrainV2:
             """Search Hugging Face for public datasets and data resources."""
             return huggingface_tool.search_datasets(query, max_results=max_results)
 
+        @tool
+        def search_my_files(question: str, max_results: int = 5) -> str:
+            """Search Amit's own local files (notes, documents, code, PDFs) by meaning and keywords. Returns matching passages with file paths and line numbers."""
+            return file_search_tool.search(question, max_results=max_results)
+
+        @tool
+        def reindex_my_files() -> str:
+            """Rebuild the local file search index in the background. Use when Amit asks to reindex or refresh his files, or search says nothing is indexed."""
+            return file_search_tool.reindex()
+
+        @tool
+        def read_current_file() -> str:
+            """Read the file Amit currently has open in the foreground window (VS Code, Notepad++, Explorer selection, PDF viewer) so you can answer questions about it."""
+            return file_search_tool.read_current_file()
+
         return [
             add_task, list_tasks, complete_task,
-            search_memory, memory_by_tag, recall_person,
+            search_memory, memory_by_tag, remember, recall_person,
             launch_app, open_url,
             add_content_idea, list_content_ideas,
             add_video, list_videos,
@@ -232,6 +257,7 @@ class BrainV2:
             get_time, get_weather, get_news, check_presence,
             describe_camera_view,
             search_web, search_huggingface_models, search_huggingface_datasets,
+            search_my_files, reindex_my_files, read_current_file,
         ]
 
     def _extract_text(self, response) -> str:

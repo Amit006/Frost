@@ -27,8 +27,22 @@ class Settings(BaseSettings):
     faiss_index_path: Path = Path(__file__).resolve().parent.parent / "db" / "faiss_index"
     log_path: Path = Path(__file__).resolve().parent.parent / "logs" / "frost.log"
 
+    # Local file search (hybrid FAISS + BM25). Folders are allow-listed:
+    # nothing outside FILE_SEARCH_ROOTS is ever indexed. Separate with ";".
+    file_search_roots: str = ""
+    file_embed_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    file_search_max_mb: float = 10.0
+
     fast_model: str = "claude-haiku-5-5"
     smart_model: str = "claude-sonnet-5-5"
+
+    @property
+    def file_search_root_paths(self) -> list[Path]:
+        return [
+            Path(part.strip()).expanduser()
+            for part in self.file_search_roots.split(";")
+            if part.strip()
+        ]
 
     model_config = SettingsConfigDict(
         env_file=".env",
