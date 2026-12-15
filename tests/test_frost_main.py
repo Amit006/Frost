@@ -48,3 +48,37 @@ def test_frost_mood_refreshed_on_utterance():
         app._handle_utterance("hello frost")
     mock_mood.get_current_mood.assert_called_once()
     mock_brain.chat.assert_called_once_with("hello frost", mood="happy")
+
+
+def test_second_utterance_is_queued_and_interrupts_active_turn():
+    app, mock_brain, _ = _make_frost()
+    import threading
+    app._active_cancel_event = threading.Event()
+
+    app._receive_utterance("what is the weather")
+
+    assert app._active_cancel_event.is_set()
+    assert app._request_queue.get_nowait() == "what is the weather"
+    app._listener.set_response_busy.assert_called_once_with(True)
+
+
+def test_response_worker_survives_handler_exception():
+    app, _, _ = _make_frost()
+    app._worker_running = True
+    app._request_queue.put("broken command")
+    app._request_queue.put("next command")
+    app._worker_wake.set()
+    seen = []
+
+    def handle(text, cancel_event):
+        if text == "broken command":
+            raise RuntimeError("handler failed")
+        seen.append(text)
+        app._worker_running = False
+
+    with patch.object(app, "_handle_utterance", side_effect=handle), \
+         patch.object(app._logger, "exception"), \
+         patch("frost.speak"):
+        app._response_loop()
+
+    assert seen == ["next command"]

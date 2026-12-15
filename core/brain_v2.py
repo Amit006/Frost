@@ -22,6 +22,8 @@ from tools.time_tool import TimeTool
 from tools.weather_tool import WeatherTool
 from tools.news_tool import NewsTool
 from tools.presence_tool import PresenceTool
+from tools.web_search_tool import WebSearchTool
+from tools.huggingface_tool import HuggingFaceTool
 
 logger = get_logger(__name__)
 
@@ -45,6 +47,8 @@ class BrainV2:
         self._weather_tool = WeatherTool()
         self._news_tool = NewsTool()
         self._presence_tool = PresenceTool()
+        self._web_search_tool = WebSearchTool()
+        self._huggingface_tool = HuggingFaceTool()
         self._history: list = []
         self._tools = self._build_tools()
         self._tool_map = {t.name: t for t in self._tools}
@@ -62,6 +66,8 @@ class BrainV2:
         weather_tool = self._weather_tool
         news_tool = self._news_tool
         presence_tool = self._presence_tool
+        web_search_tool = self._web_search_tool
+        huggingface_tool = self._huggingface_tool
 
         @tool
         def add_task(title: str) -> str:
@@ -90,6 +96,16 @@ class BrainV2:
             if not results:
                 return "Nothing found in memory."
             return str(results[:5])
+
+        @tool
+        def memory_by_tag(tag: str) -> str:
+            """List recent memories with one tag. Tags: job-search, interview, learning,
+            genai, cert, dsa, instagram-ai, undifinedz, frost, english, decision, task,
+            email, linkedin, video-editing."""
+            results = memory_tool.search_by_tag(tag)
+            if not results:
+                return f"No memories tagged '{tag}'."
+            return str(results[:10])
 
         @tool
         def recall_person(name: str) -> str:
@@ -185,15 +201,37 @@ class BrainV2:
             """Check the webcam to see whether Amit is alone or with someone, instead of asking him."""
             return presence_tool.check_presence()
 
+        @tool
+        def describe_camera_view(question: str = "What am I doing?") -> str:
+            """Look through the webcam and describe Amit's visible activity or objects in the scene."""
+            return presence_tool.describe_scene(question)
+
+        @tool
+        def search_web(query: str, max_results: int = 5) -> str:
+            """Search the current public internet for up-to-date information, links, or sources."""
+            return web_search_tool.search(query, max_results=max_results)
+
+        @tool
+        def search_huggingface_models(query: str, max_results: int = 5) -> str:
+            """Search Hugging Face for public AI models, with popularity and download counts."""
+            return huggingface_tool.search_models(query, max_results=max_results)
+
+        @tool
+        def search_huggingface_datasets(query: str, max_results: int = 5) -> str:
+            """Search Hugging Face for public datasets and data resources."""
+            return huggingface_tool.search_datasets(query, max_results=max_results)
+
         return [
             add_task, list_tasks, complete_task,
-            search_memory, recall_person,
+            search_memory, memory_by_tag, recall_person,
             launch_app, open_url,
             add_content_idea, list_content_ideas,
             add_video, list_videos,
             read_emails, send_email,
             system_power,
             get_time, get_weather, get_news, check_presence,
+            describe_camera_view,
+            search_web, search_huggingface_models, search_huggingface_datasets,
         ]
 
     def _extract_text(self, response) -> str:
@@ -206,7 +244,7 @@ class BrainV2:
             ).strip()
         return str(raw)
 
-    def chat(self, user_text: str, mood: str = "neutral") -> str:
+    def chat(self, user_text: str, mood: str = "neutral", cancel_event=None) -> str:
         model_id = get_model_for_query(user_text)
         base_model = self._smart_model if "sonnet" in model_id else self._fast_model
         model = base_model.bind_tools(self._tools)
@@ -219,11 +257,17 @@ class BrainV2:
         try:
             response = None
             for _ in range(5):
+                if cancel_event and cancel_event.is_set():
+                    return _FALLBACK
                 response = model.invoke(messages)
+                if cancel_event and cancel_event.is_set():
+                    return _FALLBACK
                 if not response.tool_calls:
                     break
                 messages.append(response)
                 for tc in response.tool_calls:
+                    if cancel_event and cancel_event.is_set():
+                        return _FALLBACK
                     tool_fn = self._tool_map.get(tc["name"])
                     result = tool_fn.invoke(tc["args"]) if tool_fn else f"Unknown tool: {tc['name']}"
                     messages.append(ToolMessage(content=str(result), tool_call_id=tc["id"]))

@@ -10,9 +10,10 @@ from PySide6.QtCore import Qt, QTimer, QRectF
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ui.overlay_layout import bottom_right_position, choose_smaller_screen
 from ui.overlay_state import get_state
 
-_SIZE = 110
+_SIZE = 136
 _MARGIN = 30
 _TICK_MS = 33
 
@@ -23,15 +24,22 @@ _STATE_COLORS = {
     "speaking": QColor(250, 200, 90),
 }
 
+_STATE_TOOLTIPS = {
+    "idle": "Frost is idle",
+    "listening": "Frost is listening",
+    "thinking": "Frost is thinking",
+    "speaking": "Frost is speaking",
+}
+
 
 class OrbWidget(QWidget):
     def __init__(self):
         super().__init__()
+        self._hovered = False
         self.setWindowFlags(
             Qt.FramelessWindowHint
             | Qt.WindowStaysOnTopHint
             | Qt.Tool
-            | Qt.WindowTransparentForInput
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.resize(_SIZE, _SIZE)
@@ -43,18 +51,25 @@ class OrbWidget(QWidget):
         self._timer.start(_TICK_MS)
 
     def _place_bottom_right(self):
-        # Amit's laptop panel is the high-refresh-rate screen (240Hz) vs. his
-        # external monitor (50Hz) — that's a more reliable way to find it
-        # than trusting Windows' "primary" flag, which points at the
-        # external monitor in his setup.
-        laptop_screen = max(QGuiApplication.screens(), key=lambda s: s.refreshRate())
-        screen = laptop_screen.availableGeometry()
-        x = screen.right() - _SIZE - _MARGIN
-        y = screen.bottom() - _SIZE - _MARGIN
+        screen = choose_smaller_screen(QGuiApplication.screens())
+        if screen is None:
+            return
+        x, y = bottom_right_position(screen, _SIZE, _SIZE, _MARGIN)
         self.move(x, y)
 
     def _tick(self):
         self._phase += 1
+        state = get_state()
+        self.setToolTip(_STATE_TOOLTIPS.get(state, _STATE_TOOLTIPS["idle"]))
+        self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.setCursor(Qt.PointingHandCursor)
+        self.update()
+
+    def leaveEvent(self, event):
+        self._hovered = False
         self.update()
 
     def paintEvent(self, event):
@@ -64,16 +79,21 @@ class OrbWidget(QWidget):
         color = _STATE_COLORS.get(state, _STATE_COLORS["idle"])
         center = QRectF(0, 0, _SIZE, _SIZE).center()
 
-        if state == "idle":
-            self._paint_breathing(painter, center, color)
-        elif state == "listening":
-            self._paint_rings(painter, center, color, speed=1.0)
-        elif state == "speaking":
-            self._paint_rings(painter, center, color, speed=1.8)
-        elif state == "thinking":
-            self._paint_orbit(painter, center, color)
+        if self._hovered:
+            hover = QColor(color)
+            hover.setAlpha(90)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(hover)
+            painter.drawEllipse(center, 58, 58)
 
-        self._paint_core(painter, center, color)
+        if state == "idle":
+            self._paint_idle(painter, center, color)
+        elif state == "listening":
+            self._paint_listening(painter, center, color)
+        elif state == "speaking":
+            self._paint_speaking(painter, center, color)
+        elif state == "thinking":
+            self._paint_thinking(painter, center, color)
 
     def _paint_core(self, painter, center, color):
         radius = 16 + 3 * math.sin(self._phase * 0.08)
@@ -88,36 +108,62 @@ class OrbWidget(QWidget):
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(center, radius * 2, radius * 2)
 
-    def _paint_breathing(self, painter, center, color):
-        radius = 22 + 4 * math.sin(self._phase * 0.03)
-        c = QColor(color)
-        c.setAlpha(60)
-        painter.setBrush(c)
+    def _paint_idle(self, painter, center, color):
+        radius = 24 + 4 * math.sin(self._phase * 0.03)
+        glow = QColor(color)
+        glow.setAlpha(70)
+        painter.setBrush(glow)
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(center, radius, radius)
+        painter.setBrush(color)
+        painter.drawEllipse(QRectF(center.x() - 7, center.y() - 7, 14, 14))
 
-    def _paint_rings(self, painter, center, color, speed):
+    def _paint_listening(self, painter, center, color):
         painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        for i in range(5):
+            height = 10 + 18 * abs(math.sin(self._phase * 0.12 + i * 0.7))
+            x = center.x() - 24 + i * 12
+            painter.drawRoundedRect(
+                QRectF(x - 3, center.y() - height / 2, 6, height),
+                3,
+                3,
+            )
         for i in range(3):
-            t = ((self._phase * speed * 0.02) + i / 3) % 1.0
-            radius = 18 + t * 32
-            alpha = max(0, int(140 * (1 - t)))
-            c = QColor(color)
-            c.setAlpha(alpha)
-            painter.setBrush(c)
+            progress = ((self._phase * 0.02) + i / 3) % 1.0
+            radius = 24 + progress * 36
+            ring = QColor(color)
+            ring.setAlpha(max(0, int(100 * (1 - progress))))
+            painter.setBrush(ring)
             painter.drawEllipse(center, radius, radius)
 
-    def _paint_orbit(self, painter, center, color):
+    def _paint_thinking(self, painter, center, color):
         painter.setPen(Qt.NoPen)
         for i in range(3):
-            angle = self._phase * 0.08 + i * (2 * math.pi / 3)
-            dx = 26 * math.cos(angle)
-            dy = 26 * math.sin(angle)
-            dot_center = QRectF(center.x() + dx - 5, center.y() + dy - 5, 10, 10)
-            c = QColor(color)
-            c.setAlpha(200)
-            painter.setBrush(c)
-            painter.drawEllipse(dot_center)
+            angle = self._phase * 0.09 + i * (2 * math.pi / 3)
+            dx = 28 * math.cos(angle)
+            dy = 28 * math.sin(angle)
+            dot = QRectF(center.x() + dx - 5, center.y() + dy - 5, 10, 10)
+            dot_color = QColor(color)
+            dot_color.setAlpha(150 + i * 30)
+            painter.setBrush(dot_color)
+            painter.drawEllipse(dot)
+        painter.setBrush(color)
+        painter.drawEllipse(center, 8, 8)
+
+    def _paint_speaking(self, painter, center, color):
+        painter.setPen(Qt.NoPen)
+        for i in range(7):
+            height = 8 + 24 * abs(math.sin(self._phase * 0.18 + i * 0.55))
+            x = center.x() - 36 + i * 12
+            bar_color = QColor(color)
+            bar_color.setAlpha(170)
+            painter.setBrush(bar_color)
+            painter.drawRoundedRect(
+                QRectF(x - 3, center.y() - height / 2, 6, height),
+                3,
+                3,
+            )
 
 
 def run_overlay():

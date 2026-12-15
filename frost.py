@@ -1,14 +1,16 @@
 """Frost — entry point. Run with: python frost.py"""
 import os
+import queue
 import signal
 import sys
 import threading
+from typing import Optional
 
 from config.settings import settings
 from core.brain_v2 import BrainV2 as Brain
 from core.logging_setup import setup_logging, get_logger
 from voice.listener import VoiceListener
-from voice.speaker import speak
+from voice.speaker import speak, stop_speaking
 from vision.mood_detector import MoodDetector
 from vision.camera_monitor import CameraMonitor
 from ui.overlay_state import set_state
@@ -47,7 +49,64 @@ class Frost:
             on_alert=self._on_camera_alert,
         )
 
-        self._listener = VoiceListener(on_utterance=self._handle_utterance)
+        self._request_queue: queue.Queue[str] = queue.Queue()
+        self._request_lock = threading.Lock()
+        self._worker_wake = threading.Event()
+        self._worker_running = False
+        self._active_cancel_event: Optional[threading.Event] = None
+        self._worker_thread: Optional[threading.Thread] = None
+        self._listener = VoiceListener(on_utterance=self._receive_utterance)
+
+    def _receive_utterance(self, text: str) -> None:
+        if text == "__empty__":
+            return
+        with self._request_lock:
+            if self._active_cancel_event:
+                self._active_cancel_event.set()
+                stop_speaking()
+            self._request_queue.put(text)
+            self._listener.set_response_busy(True)
+            self._worker_wake.set()
+
+    def _response_loop(self) -> None:
+        while self._worker_running:
+            self._worker_wake.wait(timeout=0.5)
+            with self._request_lock:
+                if not self._worker_running:
+                    return
+                try:
+                    text = self._request_queue.get_nowait()
+                except queue.Empty:
+                    self._worker_wake.clear()
+                    continue
+                cancel_event = threading.Event()
+                self._active_cancel_event = cancel_event
+                if self._request_queue.empty():
+                    self._worker_wake.clear()
+            try:
+                self._handle_utterance(text, cancel_event)
+            except Exception:
+                self._logger.exception("Response worker failed while handling a request")
+                if not cancel_event.is_set():
+                    try:
+                        set_state("speaking")
+                        speak("Something went wrong on my end. Please try again.")
+                    except Exception:
+                        self._logger.exception("Could not speak the response worker error")
+                    finally:
+                        set_state("listening")
+            finally:
+                with self._request_lock:
+                    if self._active_cancel_event is cancel_event:
+                        self._active_cancel_event = None
+                    has_pending = not self._request_queue.empty()
+                    self._listener.set_response_busy(has_pending)
+                    if has_pending:
+                        self._worker_wake.set()
+                    else:
+                        self._worker_wake.clear()
+                        set_state("listening")
+                    self._request_queue.task_done()
 
     def _on_camera_alert(self, camera: str, message: str) -> None:
         self._logger.info("Camera alert [%s]: %s", camera, message)
@@ -55,22 +114,38 @@ class Frost:
         if camera == "outside" and "Motion" in message:
             speak(f"Amit, heads up — {message.lower()} on the outdoor camera.")
 
-    def _handle_utterance(self, text: str) -> None:
+    def _handle_utterance(
+        self,
+        text: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
         if text == "__empty__":
+            return
+        if cancel_event and cancel_event.is_set():
             return
         self._logger.info("User said: %s", text)
         set_state("thinking")
         # Refresh mood before each reply
         self._mood = self._mood_detector.get_current_mood()
-        reply = self._brain.chat(text, mood=self._mood)
+        if cancel_event and cancel_event.is_set():
+            return
+        if cancel_event is None:
+            reply = self._brain.chat(text, mood=self._mood)
+        else:
+            reply = self._brain.chat(text, mood=self._mood, cancel_event=cancel_event)
         self._logger.info("Frost replied [mood=%s]: %s", self._mood, reply)
-        self._listener.mute(len(reply.split()) * 0.4 + 4)  # ~150wpm + TTS overhead
+        if cancel_event and cancel_event.is_set():
+            self._logger.info("Discarding reply after interruption")
+            return
+        self._listener.set_response_busy(True)
         set_state("speaking")
-        speak(reply)
+        if cancel_event is None:
+            speak(reply)
+        else:
+            speak(reply, cancel_event=cancel_event)
         set_state("listening")
 
     def run(self) -> None:
-        self._listener.mute(len(_GREETING.split()) * 0.4 + 4)
         set_state("speaking")
         speak(_GREETING)
         set_state("idle")
@@ -78,9 +153,17 @@ class Frost:
         self._mood_detector.start_background()
         if self._camera_monitor._feeds:
             self._camera_monitor.start()
+        self._worker_running = True
+        self._worker_thread = threading.Thread(target=self._response_loop, daemon=True)
+        self._worker_thread.start()
         self._listener.start()
 
     def shutdown(self) -> None:
+        self._worker_running = False
+        self._worker_wake.set()
+        if self._active_cancel_event:
+            self._active_cancel_event.set()
+        stop_speaking()
         self._listener.stop()
         self._mood_detector.stop()
         self._camera_monitor.stop()

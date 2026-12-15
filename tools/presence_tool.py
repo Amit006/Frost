@@ -4,9 +4,11 @@ Counts people in a single webcam frame (reusing the same YOLO model
 camera_monitor.py uses) so Frost can answer "is Amit alone" itself
 rather than asking an intrusive question when it's unsure.
 """
+import base64
 import cv2
 import numpy as np
 from ultralytics import YOLO
+from langchain_core.messages import HumanMessage
 
 from core.logging_setup import get_logger
 
@@ -65,3 +67,57 @@ class PresenceTool:
         except Exception as exc:
             logger.error("PresenceTool error: %s", exc)
             return "Couldn't check the camera right now."
+
+    def describe_scene(self, question: str = "What am I doing?") -> str:
+        try:
+            frame = self._capture_frame()
+            if frame is None:
+                return "Camera unavailable — I can't see the room right now."
+            return self._vision_response(frame, question)
+        except Exception as exc:
+            logger.error("PresenceTool vision error: %s", exc)
+            return "I couldn't analyze the camera view right now."
+
+    def _vision_response(self, frame: np.ndarray, question: str) -> str:
+        ok, encoded = cv2.imencode(".jpg", frame)
+        if not ok:
+            return "I couldn't prepare the camera image for analysis."
+
+        image_b64 = base64.b64encode(encoded.tobytes()).decode("ascii")
+        from config.settings import settings
+        from core.llm_router import get_chat_model
+
+        model = get_chat_model(settings.smart_model)
+        prompt = (
+            "You are analyzing a webcam image of Amit. "
+            "Describe what is visibly happening. Be specific, factual, and concise. "
+            "Do not guess people or actions that are not visible. "
+            "If you can identify what he is doing, say it directly. "
+            f"User question: {question.strip() or 'What am I doing?'}"
+        )
+        message = HumanMessage(content=[
+            {"type": "text", "text": prompt},
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/jpeg",
+                    "data": image_b64,
+                },
+            },
+        ])
+        try:
+            response = model.invoke([message])
+            answer = response.content
+            if isinstance(answer, list):
+                answer = " ".join(
+                    block.get("text", "")
+                    if isinstance(block, dict)
+                    else str(block)
+                    for block in answer
+                )
+            answer = str(answer).strip()
+            return answer or "I can see the camera view, but couldn't determine what is happening."
+        except Exception as exc:
+            logger.warning("PresenceTool vision model failed: %s", exc)
+            return "I can access the camera, but the visual analysis service couldn't respond."

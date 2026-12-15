@@ -12,6 +12,8 @@ Frost is Amit's personal, voice-first AI assistant. It runs locally on Windows, 
 - **Plan content** — track Instagram/YouTube/LinkedIn ideas and video editing status.
 - **Control the PC** — shutdown, restart, sleep, lock, or cancel a pending shutdown.
 - **Answer time, weather, and news questions** — current date/time, live weather (auto-detects your location, no API key needed), and recent headlines.
+- **Search the public web** — current information, links, and sources with a no-key fallback, plus optional Tavily search.
+- **Search Hugging Face** — find public AI models and datasets with downloads and popularity metadata.
 - **Check presence via webcam** — Frost can look through the camera to see whether you're alone instead of asking.
 - **Watch over the house** — multi-camera monitoring for outdoor motion, pet tracking, and kitchen activity, with spoken alerts for real security events.
 - **Read your mood** — webcam-based mood detection adjusts Frost's tone (calmer when you seem stressed, warmer when you seem upbeat).
@@ -60,6 +62,22 @@ config/settings.py       All configuration, loaded from .env
    ```
    CAMERA_FEEDS=outside:rtsp://192.168.1.10/stream,kitchen:0
    ```
+
+## Memory search and tags
+
+Frost searches one Neo4j full-text index, `frost_memory_search`, that covers its own conversations and facts and the memories Claude saves through the MCP memory server (`name`, `type`, `observations`). Results are ranked, short words are matched loosely to forgive speech-to-text slips, and if the index is missing Frost falls back to a plain keyword scan.
+
+Every node Frost writes gets 1 to 3 lowercase `tags` from a fixed list in `memory/tags.py`: job-search, interview, learning, genai, cert, dsa, instagram-ai, undifinedz, frost, english, decision, task, email, linkedin, video-editing. Ask Frost for "memories tagged dsa" and it uses the `memory_by_tag` tool.
+
+To tag the nodes already in your graph and create the index (run from the Frost folder, with Neo4j running):
+
+```
+python scripts/backtag_memory.py                 # dry run: shows what would change, writes nothing
+python scripts/backtag_memory.py --apply         # writes tags + search_text and creates the index
+python scripts/backtag_memory.py --create-index  # only create the index
+```
+
+Re-run `--apply` now and then so new memories saved by Claude get tags too. It skips nodes that haven't changed.
 
 ## Running
 

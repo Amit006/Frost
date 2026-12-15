@@ -21,10 +21,35 @@ def test_search_returns_results():
     client.search_memory.assert_called_once_with("Rima")
 
 
-def test_remember_calls_save_fact():
+def test_remember_passes_content_first_then_label():
     tool, client = _make_tool()
-    tool.remember("Conversation", {"summary": "talked about goals"})
-    client.save_fact.assert_called_once_with("Conversation", {"summary": "talked about goals"})
+    tool.remember("Decision", {"summary": "talked about goals", "topic": "career"})
+    client.save_fact.assert_called_once_with(
+        "talked about goals", label="Decision", tags=None, properties={"topic": "career"}
+    )
+
+
+def test_remember_joins_strings_when_no_content_key():
+    tool, client = _make_tool()
+    tool.remember("Memory", {"company": "IBM", "status": "waiting"}, tags=["interview"])
+    client.save_fact.assert_called_once_with(
+        "company: IBM; status: waiting", label="Memory", tags=["interview"],
+        properties={"company": "IBM", "status": "waiting"},
+    )
+
+
+def test_remember_skips_empty():
+    tool, client = _make_tool()
+    tool.remember("Memory", {})
+    client.save_fact.assert_not_called()
+
+
+def test_search_by_tag_delegates_and_survives_errors():
+    tool, client = _make_tool()
+    client.search_by_tag.return_value = [{"content": "x"}]
+    assert tool.search_by_tag("dsa") == [{"content": "x"}]
+    client.search_by_tag.side_effect = Exception("down")
+    assert tool.search_by_tag("dsa") == []
 
 
 def test_search_returns_empty_on_error():

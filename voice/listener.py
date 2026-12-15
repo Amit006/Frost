@@ -27,11 +27,14 @@ _WAKE_WORDS       = {"frost", "frosty", "frost's"}
 _FUZZY_WAKE       = {"first", "fast", "force", "forced", "faust", "forst",
                       "froze", "trust", "frosts", "frosted", "frossed",
                       "fost", "forrest", "forest"}
-_CHUNK_SECONDS    = 3
+_FRAME_SECONDS    = 0.25
 _SAMPLE_RATE      = 16000
 _ENERGY_THRESHOLD = 0.005
 _MODEL_SIZE       = "small"
 _CONVO_TIMEOUT    = 30
+_COMMAND_DEBOUNCE_SECONDS = 1.2
+_END_OF_UTTERANCE_SECONDS = 0.75
+_MAX_UTTERANCE_SECONDS = 15
 _WHISPER_PROMPT   = "Frost. Hey Frost. Hi Frost. Frost, can you help me?"
 
 # Confidence gate: rejects low-confidence transcriptions (e.g. TV/video audio
@@ -43,6 +46,58 @@ _MIN_LOGPROB         = -0.7
 _MAX_NO_SPEECH_PROB  = 0.6
 
 _model: Optional[WhisperModel] = None
+
+
+class _UtteranceSegmenter:
+    def __init__(self):
+        self._frames = []
+        self._started_at = None
+        self._silence_started_at = None
+        self._peak_rms = 0.0
+        self._captured_busy = False
+
+    def reset(self):
+        self._frames = []
+        self._started_at = None
+        self._silence_started_at = None
+        self._peak_rms = 0.0
+        self._captured_busy = False
+
+    def push(self, audio: np.ndarray, rms: float, busy: bool, now: float):
+        if rms >= _ENERGY_THRESHOLD:
+            if not self._frames:
+                self._started_at = now
+                self._captured_busy = busy
+            self._frames.append(audio)
+            self._peak_rms = max(self._peak_rms, rms)
+            self._silence_started_at = None
+        elif self._frames:
+            self._frames.append(audio)
+            if self._silence_started_at is None:
+                self._silence_started_at = now
+
+        if not self._frames:
+            return None
+
+        silence_elapsed = (
+            now - self._silence_started_at
+            if self._silence_started_at is not None
+            else 0
+        )
+        utterance_elapsed = now - self._started_at
+        if (
+            silence_elapsed < _END_OF_UTTERANCE_SECONDS
+            and utterance_elapsed < _MAX_UTTERANCE_SECONDS
+        ):
+            return None
+
+        result = (
+            np.concatenate(self._frames),
+            self._peak_rms,
+            self._captured_busy,
+        )
+        self.reset()
+        return result
 
 
 def _get_model() -> WhisperModel:
@@ -94,6 +149,15 @@ def _extract_command_after_wake(text: str) -> str:
     return ""
 
 
+def _extract_explicit_wake_command(text: str) -> str:
+    match = re.search(r"\b(?:(?:hey|hi)\s+)?frost(?:'s)?\b", text, re.IGNORECASE)
+    if not match:
+        return ""
+    before = text[:match.start()].strip(" ,.?!")
+    after = text[match.end():].strip(" ,.!?")
+    return after or before
+
+
 def _beep():
     try:
         import winsound
@@ -115,8 +179,13 @@ class VoiceListener:
         self._running = False
         self._fallback_mode = False
         self._convo_until = 0.0
-        self._muted_until = 0.0
+        self._response_busy = False
+        self._capture_state_lock = threading.Lock()
+        self._capture_epoch = 0
+        self._last_command = ""
+        self._last_command_at = 0.0
         self._audio_queue: queue.Queue = queue.Queue(maxsize=5)
+        self._recording_thread: Optional[threading.Thread] = None
         logger.info("VoiceListener ready | wake: %s", _WAKE_WORDS)
 
     def start(self):
@@ -127,10 +196,21 @@ class VoiceListener:
 
     def stop(self):
         self._running = False
+        thread = self._recording_thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=2)
+            if thread.is_alive():
+                raise RuntimeError("Audio recording thread did not stop")
 
-    def mute(self, seconds: float = 10):
-        """Suppress mic input for a duration (used while TTS is playing)."""
-        self._muted_until = time.time() + seconds
+    def set_response_busy(self, busy: bool):
+        with self._capture_state_lock:
+            if self._response_busy != busy:
+                self._response_busy = busy
+                self._capture_epoch += 1
+        if busy:
+            self._convo_until = 0.0
+        else:
+            self._convo_until = time.time() + _CONVO_TIMEOUT
 
     @property
     def _in_conversation(self) -> bool:
@@ -143,26 +223,62 @@ class VoiceListener:
 
     def _start_recording_thread(self):
         def _record():
-            chunk_samples = int(_CHUNK_SECONDS * _SAMPLE_RATE)
+            chunk_samples = int(_FRAME_SECONDS * _SAMPLE_RATE)
+            segmenter = _UtteranceSegmenter()
+            with self._capture_state_lock:
+                last_capture_epoch = self._capture_epoch
             while self._running:
                 try:
-                    chunk = sd.rec(chunk_samples, samplerate=_SAMPLE_RATE,
-                                   channels=1, dtype="int16")
-                    sd.wait()
-                    if time.time() < self._muted_until:
-                        continue  # mic muted while Frost speaks
-                    audio_float = chunk.flatten().astype(np.float32) / 32768.0
-                    rms = float(np.sqrt(np.mean(audio_float ** 2)))
-                    if rms >= _ENERGY_THRESHOLD:
-                        try:
-                            self._audio_queue.put((audio_float, rms), timeout=1)
-                        except queue.Full:
-                            pass  # drop oldest if processing is backed up
+                    with sd.InputStream(
+                        samplerate=_SAMPLE_RATE,
+                        channels=1,
+                        dtype="int16",
+                        blocksize=chunk_samples,
+                    ) as stream:
+                        logger.info("Microphone stream opened")
+                        while self._running:
+                            chunk, overflowed = stream.read(chunk_samples)
+                            if overflowed:
+                                logger.warning("Microphone input overflowed")
+                            audio_float = chunk.flatten().astype(np.float32) / 32768.0
+                            rms = float(np.sqrt(np.mean(audio_float ** 2)))
+                            with self._capture_state_lock:
+                                captured_busy = self._response_busy
+                                capture_epoch = self._capture_epoch
+                            if capture_epoch != last_capture_epoch:
+                                segmenter.reset()
+                                last_capture_epoch = capture_epoch
+                                continue
+                            utterance = segmenter.push(
+                                audio_float,
+                                rms,
+                                captured_busy,
+                                time.monotonic(),
+                            )
+                            if utterance is not None:
+                                audio, peak_rms, captured_busy = utterance
+                                duration = audio.size / _SAMPLE_RATE
+                                logger.info(
+                                    "Captured utterance (duration=%.2fs, peak_rms=%.4f)",
+                                    duration,
+                                    peak_rms,
+                                )
+                                try:
+                                    self._audio_queue.put(
+                                        (audio, peak_rms, captured_busy),
+                                        timeout=1,
+                                    )
+                                except queue.Full:
+                                    logger.warning(
+                                        "Voice queue full; dropping completed utterance"
+                                    )
                 except Exception as exc:
                     logger.error("Recording error: %s", exc)
+                    if self._running:
+                        time.sleep(1)
 
-        t = threading.Thread(target=_record, daemon=True)
-        t.start()
+        self._recording_thread = threading.Thread(target=_record, daemon=True)
+        self._recording_thread.start()
         logger.info("Recording thread started (continuous)")
 
     def _transcribe_chunk(self, audio_float: np.ndarray, beam: int = 1):
@@ -192,9 +308,22 @@ class VoiceListener:
         if not text:
             self._on_utterance("__empty__")
             return
+        normalized = " ".join(text.lower().split()).strip(" ,.!?")
+        now = time.time()
+        if normalized and normalized == self._last_command:
+            if now - self._last_command_at < _COMMAND_DEBOUNCE_SECONDS:
+                logger.info("Debounced duplicate command: '%s'", text)
+                return
+        self._last_command = normalized
+        self._last_command_at = now
         logger.info("Command → brain: '%s'", text)
         _beep()
         _show_processing(True)
+        if self._response_busy:
+            logger.info("Interrupting active response with: '%s'", text)
+            self._on_utterance(text)
+            _show_processing(False)
+            return
         self._enter_conversation()
         self._on_utterance(text)
         _show_processing(False)
@@ -203,13 +332,15 @@ class VoiceListener:
         _get_model()  # pre-load
         while self._running:
             try:
-                audio_float, rms = self._audio_queue.get(timeout=1)
+                item = self._audio_queue.get(timeout=1)
             except queue.Empty:
                 if not self._in_conversation:
                     set_state("idle")
                 continue
 
             try:
+                audio_float, rms = item[:2]
+                captured_busy = item[2] if len(item) > 2 else self._response_busy
                 heard, avg_logprob, no_speech_prob = self._transcribe_chunk(audio_float)
 
                 if not heard:
@@ -218,6 +349,13 @@ class VoiceListener:
                 is_confident = avg_logprob >= _MIN_LOGPROB and no_speech_prob <= _MAX_NO_SPEECH_PROB
                 logger.info("Heard: '%s' (rms=%.4f, logprob=%.2f, no_speech=%.2f, confident=%s)",
                             heard, rms, avg_logprob, no_speech_prob, is_confident)
+
+                if captured_busy:
+                    if is_confident:
+                        interrupt_text = _extract_explicit_wake_command(heard)
+                        if interrupt_text:
+                            self._handle_command(interrupt_text)
+                    continue
 
                 if self._in_conversation:
                     if is_confident:
